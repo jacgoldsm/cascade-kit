@@ -56,6 +56,12 @@ async function main() {
     return finish(problems);
   }
   console.log(`  ok: "${manifest.name}", cmd: ${manifest.cmd}`);
+  if (manifest.timeSpentMinutes === undefined) {
+    console.log('  warning: no "timeSpentMinutes" yet. Add it, the wall-clock minutes you spent on the ' +
+      'task, before packing: tools/pack.js will not pack a submission without it (see SUBMISSION.md).');
+  } else {
+    console.log(`  time spent: ${manifest.timeSpentMinutes} minutes`);
+  }
 
   // 2. Build a clean copy, so anything outside the directory is unavailable, as it
   //    will be when the submission is scored.

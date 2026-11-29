@@ -44,7 +44,9 @@ cp -r examples/js-random/* submission/
 node tools/check.js submission
 ```
 
-When it is ready, pack it into `cascade-submission.tar.gz`, the file you hand in:
+When it is ready, add `"timeSpentMinutes"` (the wall-clock minutes you spent, see
+`SUBMISSION.md`) to `submission/engine.json` and pack it into
+`cascade-submission.tar.gz`, the file you hand in:
 
 ```
 node tools/pack.js submission

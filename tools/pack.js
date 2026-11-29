@@ -3,15 +3,17 @@
 //
 //   node tools/pack.js <submission-dir> [--out cascade-submission.tar.gz] [--skip-check]
 //
-// It first runs tools/check.js on the directory and stops if the check fails. The
-// archive holds the directory's files (not .git) with engine.json at the top level.
-// It prints the archive's SHA-256, which identifies exactly what was handed in.
+// It refuses a submission whose engine.json does not report "timeSpentMinutes", then
+// runs tools/check.js on the directory and stops if the check fails. The archive
+// holds the directory's files (not .git) with engine.json at the top level. It
+// prints the archive's SHA-256, which identifies exactly what was handed in.
 
 const fs = require('fs');
 const path = require('path');
 const crypto = require('crypto');
 const { spawnSync } = require('child_process');
 const { listFiles, pack, MAX_UNPACKED_BYTES } = require('./lib/tar');
+const { loadManifest } = require('../referee/submission');
 
 function parseArgs(argv) {
   const opts = { dir: null, out: 'cascade-submission.tar.gz', check: true };
@@ -38,6 +40,12 @@ if (out.startsWith(dir + path.sep)) {
   console.error('--out must be outside the submission directory');
   process.exit(1);
 }
+const { manifest, errors } = loadManifest(dir, { requireTimeSpent: true });
+if (!manifest) {
+  errors.forEach((e) => console.error('  ' + e));
+  console.error('\nengine.json is not ready to hand in, so no archive was written. Fix it and run pack again.');
+  process.exit(1);
+}
 
 if (opts.check) {
   console.log(`checking ${dir} ...\n`);
@@ -61,3 +69,5 @@ const sha = crypto.createHash('sha256').update(archive).digest('hex');
 console.log(`wrote ${out}`);
 console.log(`  ${files.length} files, ${(bytes / 1024).toFixed(0)} KB unpacked, ${(archive.length / 1024).toFixed(0)} KB packed`);
 console.log(`  sha256 ${sha}`);
+console.log(`  time spent reported: ${manifest.timeSpentMinutes} minutes ` +
+  '(if you keep working, update "timeSpentMinutes" and pack again)');

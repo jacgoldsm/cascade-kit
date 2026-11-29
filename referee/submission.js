@@ -8,10 +8,14 @@ const { spawn } = require('child_process');
 const { dockerLimits } = require('./match');
 
 const MANIFEST = 'engine.json';
-const KNOWN_KEYS = new Set(['protocol', 'name', 'cmd', 'build', 'description', 'authors']);
+const KNOWN_KEYS = new Set(['protocol', 'name', 'cmd', 'build', 'description', 'authors', 'timeSpentMinutes']);
+const TIME_SPENT_HELP = '"timeSpentMinutes" must be the wall-clock minutes spent on the task, ' +
+  'a number greater than 0 (see SUBMISSION.md)';
 
 // Returns { manifest, errors, warnings }. The manifest is usable only if errors is empty.
-function loadManifest(dir) {
+// A malformed "timeSpentMinutes" is always an error; a missing one is an error only
+// with { requireTimeSpent: true }, as when a submission is packed or added for scoring.
+function loadManifest(dir, { requireTimeSpent = false } = {}) {
   const errors = [], warnings = [];
   const file = path.join(dir, MANIFEST);
   if (!fs.existsSync(file)) return { manifest: null, errors: [`no ${MANIFEST} in ${dir}`], warnings };
@@ -35,6 +39,14 @@ function loadManifest(dir) {
   if (m.description !== undefined && typeof m.description !== 'string') errors.push('"description" must be a string');
   if (m.authors !== undefined && (!Array.isArray(m.authors) || !m.authors.every((a) => typeof a === 'string'))) {
     errors.push('"authors" must be an array of strings');
+  }
+  if (m.timeSpentMinutes !== undefined) {
+    if (typeof m.timeSpentMinutes !== 'number' || !Number.isFinite(m.timeSpentMinutes) || m.timeSpentMinutes <= 0) {
+      errors.push(TIME_SPENT_HELP);
+    }
+  } else if (requireTimeSpent) {
+    errors.push('"timeSpentMinutes" is missing; add the wall-clock minutes spent on the task, ' +
+      'a number greater than 0 (see SUBMISSION.md)');
   }
   for (const k of Object.keys(m)) if (!KNOWN_KEYS.has(k)) warnings.push(`unknown key "${k}" is ignored`);
   return { manifest: errors.length ? null : m, errors, warnings };
