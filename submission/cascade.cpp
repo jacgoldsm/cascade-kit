@@ -166,10 +166,7 @@ void accUpdate(const Pos& from, const Pos& to, const Delta& d, const Acc& a, Acc
   }
 }
 
-int netEval(const Pos& p, const Acc& a) {
-  const Net& N = *NET;
-  int bk = outBucket(p.ply);
-  alignas(64) u8 x[HID];
+static inline void transform(const Pos& p, const Acc& a, u8* x) {
   constexpr int H2 = HID / 2;
   for (int s = 0; s < 2; s++) {
     const i16* v = a.v[p.stm ^ s];
@@ -192,6 +189,13 @@ int netEval(const Pos& p, const Acc& a) {
     }
 #endif
   }
+}
+
+int netEval(const Pos& p, const Acc& a) {
+  const Net& N = *NET;
+  int bk = outBucket(p.ply);
+  alignas(64) u8 x[HID];
+  transform(p, a, x);
   alignas(32) i32 s1[L1];
 #if defined(__AVX2__)
   static_assert(L1 == 16, "L1");
@@ -227,6 +231,48 @@ int netEval(const Pos& p, const Acc& a) {
   for (int j = 0; j < L2; j++) { float t = std::min(1.f, std::max(0.f, h2[j])); o += t * N.l3[bk][j]; }
   o *= EVAL_SCALE;
   return (int)std::min(8000.f, std::max(-8000.f, o));
+}
+
+void netPolicy(const Pos& p, const Acc& a, const u16* mv, int n, int* out) {
+  const Net& N = *NET;
+  alignas(64) u8 x[HID]; alignas(32) i32 s[PH]; alignas(32) i16 hq[PH];
+  transform(p, a, x);
+#if defined(__AVX2__)
+  static_assert(PH == 32, "PH");
+  __m256i r[4]; for (auto& y : r) y = _mm256_setzero_si256();
+  const __m256i one = _mm256_set1_epi16(1); const i32* xi = (const i32*)x;
+  for (int g = 0; g < HID / 4; g++) {
+    if (!xi[g]) continue;
+    __m256i in = _mm256_set1_epi32(xi[g]); const __m256i* wp = (const __m256i*)(N.p1 + g * 4 * PH);
+    for (int k = 0; k < 4; k++) r[k] = _mm256_add_epi32(r[k], _mm256_madd_epi16(_mm256_maddubs_epi16(in, _mm256_loadu_si256(wp + k)), one));
+  }
+  for (int k = 0; k < 4; k++) _mm256_store_si256((__m256i*)(s + 8 * k), r[k]);
+#else
+  for (int k = 0; k < PH; k++) { int t = 0; for (int g = 0; g < HID / 4; g++) for (int j = 0; j < 4; j++) t += x[g * 4 + j] * N.p1[(g * PH + k) * 4 + j]; s[k] = t; }
+#endif
+  constexpr float SC = 1.f / (65025.f / 512.f * 64.f);
+  for (int k = 0; k < PH; k++) hq[k] = (i16)(std::min(1.f, std::max(0.f, s[k] * SC + N.p1b[k])) * 127.f + 0.5f);
+  u8 vb[64]; const u8* bd = p.b;
+  if (p.stm) { for (int i = 0; i < 64; i++) vb[i] = T.flip[p.b[i]]; bd = vb; }
+  u8 att[64], def[64]; landMap(p, p.stm ^ 1, att); landMap(p, p.stm, def);
+  for (int i = 0; i < n; i++) {
+    int m = mv[i], v = bd[m / 6], h = T.height[v], ix = m * 5 + h - 1;
+    int t = N.pb[ix] + N.ps[v];
+    const u8* w = T.walk[m];
+    for (int k = 0; k < h; k++) t += N.pd[k == h - 1][(v >> k) & 1][bd[w[k]]];
+    { int l = w[h - 1]; t += N.pt[std::min<int>(att[m / 6], 2)][std::min<int>(att[l], 2)][std::min<int>(def[l] - 1, 2)][T.topc[bd[l]] + 1]; }
+    const i16* u = N.pu[ix];
+#if defined(__AVX2__)
+    __m256i q = _mm256_add_epi32(_mm256_madd_epi16(_mm256_load_si256((const __m256i*)hq), _mm256_loadu_si256((const __m256i*)u)),
+                                 _mm256_madd_epi16(_mm256_load_si256((const __m256i*)(hq + 16)), _mm256_loadu_si256((const __m256i*)(u + 16))));
+    __m128i y = _mm_add_epi32(_mm256_castsi256_si128(q), _mm256_extracti128_si256(q, 1));
+    y = _mm_add_epi32(y, _mm_shuffle_epi32(y, 0x4E)); y = _mm_add_epi32(y, _mm_shuffle_epi32(y, 0xB1));
+    t += _mm_cvtsi128_si32(y);
+#else
+    for (int k = 0; k < PH; k++) t += hq[k] * u[k];
+#endif
+    out[i] = t >> 3;
+  }
 }
 
 // ---------------------------------------------------------------- search
@@ -275,7 +321,17 @@ void Search::play(int ply, int m) {
 int Search::qs(int ply, int alpha, int beta, int left) {
   const Pos& p = pos[ply];
   if (p.terminal() || decided(p)) return termScore(p);
-  int best = eval(ply);
+  u64 h = 0; TTE* e = nullptr; int raw; bool have = false;
+  if (P.qsTT) {
+    h = p.hash(); e = tt + (h & ttMask);
+    for (int i = 0; i < 4; i++) if (e[i].key == (u32)(h >> 32) && e[i].genBound & 3) {
+      const TTE& x = e[i]; int b = x.genBound & 3; raw = x.eval; have = true;
+      if (beta - alpha == 1 && (b == 3 || (b == 1 && x.score >= beta) || (b == 2 && x.score <= alpha))) return x.score;
+      break;
+    }
+  }
+  if (!have) raw = eval(ply);
+  int best = raw, alpha0 = alpha;
   if (best >= beta || left <= 0 || ply >= MAXD) return best;
   alpha = std::max(alpha, best);
   u16 mv[NM]; int sc[NM]; int n = genMoves(p, mv), k = 0;
@@ -283,11 +339,16 @@ int Search::qs(int ply, int alpha, int beta, int left) {
   for (int i = 0; i < k; i++) {
     int j = i; for (int t = i + 1; t < k; t++) if (sc[t] > sc[j]) j = t;
     std::swap(sc[i], sc[j]); std::swap(mv[i], mv[j]);
+    if (P.qsDelta && raw + P.qsDelta + P.qsDeltaG * sc[i] <= alpha) break;
     checkTime(); if (stop) return 0;
     play(ply, mv[i]);
     int v = -qs(ply + 1, -beta, -alpha, left - 1);
     if (stop) return 0;
     if (v > best) { best = v; if (v > alpha) { alpha = v; if (v >= beta) break; } }
+  }
+  if (P.qsTT && !have) {
+    TTE* w = e; for (int i = 1; i < 4; i++) { auto val = [&](TTE& x) { return x.genBound & 3 ? x.depth - 4 * (((gen - (x.genBound >> 2)) & 63)) : -1000; }; if (val(e[i]) < val(*w)) w = e + i; }
+    w->key = h >> 32; w->score = best; w->eval = raw; w->move = 0xffff; w->depth = 0; w->genBound = (gen & 63) << 2 | (best >= beta ? 1 : best > alpha0 ? 3 : 2);
   }
   return best;
 }
@@ -338,11 +399,15 @@ int Search::negamax(int ply, int alpha, int beta, int depth, bool cut) {
   int n = genMoves(p, mv);
   int m1 = ply >= 1 ? moveAt[ply - 1] : -1, m2 = ply >= 2 ? moveAt[ply - 2] : -1;
   const i16* c1 = m1 >= 0 && P.cont1 ? cont[0][m1] : nullptr; const i16* c2 = m2 >= 0 && P.cont2 ? cont[1][m2] : nullptr;
+  int pol[NM]; const bool usePol = P.polW && NET && depth >= P.polDepth;
+  if (usePol) { ensureAcc(ply); netPolicy(p, acc[ply], mv, n, pol); i64 t = 0; for (int i = 0; i < n; i++) t += pol[i]; t /= n; for (int i = 0; i < n; i++) pol[i] -= t; }
+  else memset(pol, 0, n * sizeof(int));
   for (int i = 0; i < n; i++) {
     int m = mv[i];
     if (m == ttMove) { sc[i] = 1 << 28; gn[i] = 9; continue; }
     int g = moveGain(p, m); gn[i] = g;
     int s = hist[me][m][T.height[p.b[m / 6]] - 1] + g * P.gainW;
+    if (usePol) s += pol[i] * P.polW / 16;
     if (c1) s += c1[m];
     if (c2) s += c2[m];
     if (m == killers[ply][0] || m == killers[ply][1]) s += P.killW;
@@ -353,10 +418,10 @@ int Search::negamax(int ply, int alpha, int beta, int depth, bool cut) {
   u16 tried[NM]; int nt = 0;
   for (int i = 0; i < n; i++) {
     int j = i; for (int t = i + 1; t < n; t++) if (sc[t] > sc[j]) j = t;
-    std::swap(sc[i], sc[j]); std::swap(mv[i], mv[j]); std::swap(gn[i], gn[j]);
+    std::swap(sc[i], sc[j]); std::swap(mv[i], mv[j]); std::swap(gn[i], gn[j]); std::swap(pol[i], pol[j]);
     int m = mv[i];
     if (m == ex) continue;
-    int hs = sc[i] - gn[i] * P.gainW;
+    int hs = sc[i] - gn[i] * P.gainW - pol[i] * P.polW / 16;
     int red = lmr[std::min(depth, 63)][std::min(i + 1, 255)];
     if (!root && best > -WINB) {
       int ld = std::max(0, depth - 1 - red / 1024);
@@ -386,7 +451,7 @@ int Search::negamax(int ply, int alpha, int beta, int depth, bool cut) {
         if (pv) r -= 1024;
         if (cut) r += 1024;
         if (!improving) r += 512;
-        r -= hs * 1024 / P.lmrHist / 1;
+        r -= hs * 1024 / P.lmrHist + pol[i] * P.polLmr / 100;
         r = std::max(0, std::min(r / 1024, depth - 1));
       }
       v = -negamax(ply + 1, -alpha - 1, -alpha, depth - 1 - r, true);

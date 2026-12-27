@@ -10,7 +10,10 @@ struct FNet {
   float l1[NB][L1][HID], l1b[NB][L1];
   float l2[NB][H1][L2], l2b[NB][L2];
   float l3[NB][L2], l3b[NB];
+  float p1[PH][HID], p1b[PH], pu[NM * 5][PH], pb[NM * 5], ps[64], pd[2][2][64], pt[3][3][3][3];
 };
+static u16 symMove[12][NM]; static float PW = 0.1f;
+struct Stat { double pl = 0, top1 = 0, top5 = 0, rank = 0; };
 constexpr size_t NW = sizeof(FNet) / 4;
 static int THREADS = 4;
 template <class F> void par(F f) { std::vector<std::thread> t; for (int i = 1; i < THREADS; i++) t.emplace_back(f, i); f(0); for (auto& x : t) x.join(); }
@@ -24,7 +27,7 @@ static void feats(const Rec& r, int s, int f[2][NC + 2]) {
   }
 }
 // returns loss; accumulates gradients into g when non-null
-static float step(const FNet& n, const Rec& r, int s, float target, FNet* g, float* outp = nullptr) {
+static float step(const FNet& n, const Rec& r, int s, float target, FNet* g, float* outp = nullptr, Stat* st = nullptr) {
   int f[2][NC + 2]; feats(r, s, f);
   int bk = outBucket(r.ply);
   alignas(64) float a[2][HID], x[HID], z1[L1], h1[H1], z2[L2];
@@ -43,6 +46,23 @@ static float step(const FNet& n, const Rec& r, int s, float target, FNet* g, flo
   float qc = std::min(1 - 1e-6f, std::max(1e-6f, q));
   auto xl = [](float t) { return t > 1e-6f ? t * std::log(t) : 0.f; };
   float loss = -(target * std::log(qc) + (1 - target) * std::log(1 - qc)) + xl(target) + xl(1 - target);
+  // policy
+  float zp[PH], hp[PH], dhp[PH], lg[NM]; int ix[NM], nm = 0, bi = -1; u8 vsrc[NM]; u16 mvs[NM];
+  bool pol = PW > 0; float* gt[NM]; u8 att[64], def[64];
+  if (pol) {
+    Pos ap; memcpy(ap.b, r.b, NC); ap.own[0] = ap.own[1] = 0; for (int c = 0; c < NC; c++) if (r.b[c] > 1) ap.own[T.topc[r.b[c]]] |= 1ull << c;
+    landMap(ap, r.stm ^ 1, att); landMap(ap, r.stm, def);
+    for (int k = 0; k < PH; k++) { float t = n.p1b[k]; const float* w = n.p1[k]; for (int i = 0; i < HID; i++) t += w[i] * x[i]; zp[k] = t; hp[k] = clip01(t); }
+    float mx = -1e9f;
+    for (int c = 0; c < NC; c++) { int v0 = r.b[c]; if (T.topc[v0] != r.stm) continue; int v = r.stm ? T.flip[v0] : v0, h = T.height[v];
+      for (int i = 0; i < T.nDirs[c]; i++) { int m = c * 6 + T.moveList[c][i]; int j = symMove[s][m] * 5 + h - 1; float t = n.pb[j] + n.ps[v];
+        for (int k = 0; k < h; k++) { int y = r.b[T.walk[m][k]]; t += n.pd[k == h - 1][(v >> k) & 1][r.stm ? T.flip[y] : y]; }
+        const float* u = n.pu[j]; for (int k = 0; k < PH; k++) t += u[k] * hp[k];
+        { int l = T.walk[m][h - 1], y = r.b[l], q = std::min<int>(att[c], 2) * 27 + std::min<int>(att[l], 2) * 9 + std::min<int>(def[l] - 1, 2) * 3 + T.topc[r.stm ? T.flip[y] : y] + 1; t += (&n.pt[0][0][0][0])[q]; if (g) gt[nm] = &g->pt[0][0][0][0] + q; }
+        if (m == r.move) bi = nm; vsrc[nm] = v; mvs[nm] = m; ix[nm] = j; lg[nm++] = t; mx = std::max(mx, t); } }
+    float sm = 0; for (int i = 0; i < nm; i++) { lg[i] = std::exp(lg[i] - mx); sm += lg[i]; } for (int i = 0; i < nm; i++) lg[i] /= sm;
+    if (st) { int rk = 0; for (int i = 0; i < nm; i++) rk += lg[i] > lg[bi]; st->pl -= std::log(lg[bi] + 1e-9f); st->top1 += rk == 0; st->top5 += rk < 5; st->rank += rk; }
+  }
   if (!g) return loss;
   float d = q - target;
   float dz2[L2], dh1[H1], dz1[L1]; alignas(64) float dx[HID], da[HID];
@@ -54,6 +74,13 @@ static float step(const FNet& n, const Rec& r, int s, float target, FNet* g, flo
     float t = 0; if (z1[k] > 0 && z1[k] < 1) t += dh1[k]; if (z1[k] > -1 && z1[k] < 1) t += dh1[k + L1] * 2 * z1[k];
     dz1[k] = t; g->l1b[bk][k] += t;
     if (t != 0) { float* __restrict gw = g->l1[bk][k]; const float* __restrict w = n.l1[bk][k]; for (int i = 0; i < HID; i++) { dx[i] += t * w[i]; gw[i] += t * x[i]; } }
+  }
+  if (pol) {
+    memset(dhp, 0, sizeof dhp);
+    for (int i = 0; i < nm; i++) { float e = PW * (lg[i] - (i == bi)); int j = ix[i], m = mvs[i], v = vsrc[i], h = T.height[v]; g->pb[j] += e; g->ps[v] += e; *gt[i] += e;
+      for (int k = 0; k < h; k++) { int y = r.b[T.walk[m][k]]; g->pd[k == h - 1][(v >> k) & 1][r.stm ? T.flip[y] : y] += e; }
+      float* __restrict gu = g->pu[j]; const float* __restrict u = n.pu[j]; for (int k = 0; k < PH; k++) { dhp[k] += e * u[k]; gu[k] += e * hp[k]; } }
+    for (int k = 0; k < PH; k++) if (zp[k] > 0 && zp[k] < 1) { float t = dhp[k]; g->p1b[k] += t; float* __restrict gw = g->p1[k]; const float* __restrict w = n.p1[k]; for (int i = 0; i < HID; i++) { dx[i] += t * w[i]; gw[i] += t * x[i]; } }
   }
   for (int p = 0; p < 2; p++) {
     const float* __restrict v = a[p]; const float* __restrict e = dx + p * H2;
@@ -74,6 +101,11 @@ static void quantize(const FNet& f, const char* path) {
   for (int b = 0; b < NB; b++) for (int k = 0; k < L1; k++) for (int i = 0; i < HID; i++)
     n->l1[b][((i / 4) * L1 + k) * 4 + i % 4] = (i8)std::max(-127l, std::min(127l, std::lround(f.l1[b][k][i] * 64)));
   memcpy(n->l1b, f.l1b, sizeof f.l1b); memcpy(n->l2, f.l2, sizeof f.l2); memcpy(n->l2b, f.l2b, sizeof f.l2b); memcpy(n->l3, f.l3, sizeof f.l3); memcpy(n->l3b, f.l3b, sizeof f.l3b);
+  for (int k = 0; k < PH; k++) for (int i = 0; i < HID; i++) n->p1[((i / 4) * PH + k) * 4 + i % 4] = (i8)std::max(-127l, std::min(127l, std::lround(f.p1[k][i] * 64)));
+  auto q32 = [](float x) { return (i32)std::lround(x * 8128); };
+  memcpy(n->p1b, f.p1b, sizeof f.p1b); for (int i = 0; i < NM * 5; i++) { n->pb[i] = q32(f.pb[i]); for (int k = 0; k < PH; k++) n->pu[i][k] = (i16)std::max(-32000.f, std::min(32000.f, std::round(f.pu[i][k] * 64))); }
+  for (int i = 0; i < 64; i++) { n->ps[i] = q32(f.ps[i]); for (int a = 0; a < 2; a++) for (int b = 0; b < 2; b++) n->pd[a][b][i] = q32(f.pd[a][b][i]); }
+  for (int i = 0; i < 81; i++) (&n->pt[0][0][0][0])[i] = q32((&f.pt[0][0][0][0])[i]);
   FILE* o = fopen(path, "wb"); fwrite((void*)n, sizeof(Net), 1, o); fclose(o); free(n);
 }
 int main(int argc, char** argv) {
@@ -84,9 +116,11 @@ int main(int argc, char** argv) {
     std::string key = a.substr(0, k), v = a.substr(k + 1);
     if (key == "out") out = v; else if (key == "init") init = v; else if (key == "lr") lr0 = atof(v.c_str()); else if (key == "lrend") lrEnd = atof(v.c_str());
     else if (key == "lambda") lambda = atof(v.c_str()); else if (key == "epochs") epochs = atof(v.c_str()); else if (key == "batch") batch = atoi(v.c_str());
-    else if (key == "threads") THREADS = atoi(v.c_str()); else if (key == "seed") seed = atoi(v.c_str()); else if (key == "max") maxPos = atof(v.c_str());
+    else if (key == "pw") PW = atof(v.c_str()); else if (key == "threads") THREADS = atoi(v.c_str()); else if (key == "seed") seed = atoi(v.c_str()); else if (key == "max") maxPos = atof(v.c_str());
   }
+  for (int s = 0; s < 12; s++) for (int m = 0; m < NM; m++) { int c = m / 6, d = m % 6; if (T.nb[c][d] < 0) continue; int c2 = T.sym[s][c], t = T.sym[s][T.nb[c][d]]; for (int e = 0; e < 6; e++) if (T.nb[c2][e] == t) symMove[s][m] = c2 * 6 + e; }
   std::vector<Rec> D;
+  const size_t tabA = offsetof(FNet, pb) / 4, tabB = NW;   // small policy tables learn faster
   for (auto& fn : files) {
     FILE* f = fopen(fn.c_str(), "rb"); if (!f) { printf("no %s\n", fn.c_str()); return 1; }
     fseek(f, 0, SEEK_END); size_t n = ftell(f) / sizeof(Rec); fseek(f, 0, SEEK_SET);
@@ -108,6 +142,9 @@ int main(int argc, char** argv) {
       for (int j = 0; j < L2; j++) { n->l3[b][j] = b ? n->l3[0][j] : N01(rg) * 0.25f; n->l2b[b][j] = 0.2f; }
       for (int k = 0; k < L1; k++) n->l1b[b][k] = 0.2f;
     }
+    for (auto& r : n->p1) for (auto& x : r) x = N01(rg) * 2.f / std::sqrt((float)HID);
+    for (auto& x : n->p1b) x = 0.2f;
+    for (auto& r : n->pu) for (auto& x : r) x = 0.05f * N01(rg);
   }
   auto mk = [&] { FNet* x = (FNet*)aligned_alloc(64, (sizeof(FNet) + 63) / 64 * 64); memset(x, 0, sizeof *x); return x; };
   std::vector<FNet*> G; for (int i = 0; i < THREADS; i++) G.push_back(mk());
@@ -116,7 +153,7 @@ int main(int argc, char** argv) {
   size_t total = (size_t)(epochs * nt / batch), pos = 0; double runLoss = 0; size_t runN = 0;
   std::shuffle(idx.begin(), idx.end(), rg);
   auto t0 = std::chrono::steady_clock::now(); size_t every = std::max<size_t>(1, total / 12);
-  auto target = [&](const Rec& r) { float w = (r.win == 1) == (r.stm == 0); return lambda / (1.f + std::exp(-r.score / EVAL_SCALE)) + (1 - lambda) * w; };
+  auto target = [&](const Rec& r) { float w = (r.win == 1) == (r.stm == 0); if (r.pad) return 1.f / (1.f + std::exp(-r.score / EVAL_SCALE)); return lambda / (1.f + std::exp(-r.score / EVAL_SCALE)) + (1 - lambda) * w; };
   for (size_t it = 1; it <= total; it++) {
     if (pos + batch > nt) { std::shuffle(idx.begin(), idx.end(), rg); pos = 0; }
     float pr = (float)it / total, warm = std::min(1.f, it / 200.f);
@@ -137,18 +174,21 @@ int main(int argc, char** argv) {
         for (auto* gt : G) { float* __restrict x = (float*)gt; for (size_t i = s; i < e; i++) { g[i - s] += x[i]; x[i] = 0; } }
         for (size_t i = s; i < e; i++) {
           float y = g[i - s] * inv; m[i] = 0.9f * m[i] + 0.1f * y; v[i] = 0.999f * v[i] + 0.001f * y * y;
-          w[i] -= lr * m[i] * c1 / (std::sqrt(v[i] * c2) + 1e-8f);
+          w[i] -= (i >= tabA && i < tabB ? 10 : 1) * lr * m[i] * c1 / (std::sqrt(v[i] * c2) + 1e-8f);
         }
       }
     });
     for (auto& b : n->l1) for (auto& k : b) for (auto& x : k) x = std::max(-1.98f, std::min(1.98f, x));
+    for (auto& k : n->p1) for (auto& x : k) x = std::max(-1.98f, std::min(1.98f, x));
     pos += batch; for (double x : L) runLoss += x; runN += batch;
     if (it % every == 0 || it == total) {
-      std::vector<double> vl(THREADS), va(THREADS);
-      par([&](int t) { for (size_t i = nv * t / THREADS; i < nv * (t + 1) / THREADS; i++) { const Rec& r = D[D.size() - nv + i]; float o; vl[t] += step(*n, r, 0, target(r), nullptr, &o); float w = (r.win == 1) == (r.stm == 0); va[t] += (o > 0) == (w > 0.5f); } });
+      std::vector<double> vl(THREADS), va(THREADS); std::vector<Stat> sv(THREADS);
+      par([&](int t) { for (size_t i = nv * t / THREADS; i < nv * (t + 1) / THREADS; i++) { const Rec& r = D[D.size() - nv + i]; float o; if (r.pad) continue; vl[t] += step(*n, r, 0, target(r), nullptr, &o, &sv[t]); float w = (r.win == 1) == (r.stm == 0); va[t] += (o > 0) == (w > 0.5f); } });
       double a = 0, b = 0; for (int t = 0; t < THREADS; t++) { a += vl[t]; b += va[t]; }
       double el = std::chrono::duration<double>(std::chrono::steady_clock::now() - t0).count();
-      printf("it %zu/%zu lr %.2e train %.5f val %.5f winacc %.4f  %.0fs %.0fk pos/s\n", it, total, lr, runLoss / runN, a / nv, b / nv, el, it * (double)batch / el / 1000); fflush(stdout);
+      double nr = 0; for (size_t i = 0; i < nv; i++) nr += !D[D.size() - nv + i].pad;
+      Stat S; for (auto& q : sv) { S.pl += q.pl; S.top1 += q.top1; S.top5 += q.top5; S.rank += q.rank; }
+      printf("it %zu/%zu lr %.2e train %.5f val %.5f winacc %.4f pol %.3f top1 %.3f top5 %.3f rank %.1f  %.0fs %.0fk pos/s\n", it, total, lr, runLoss / runN, a / nr, b / nr, S.pl / nr, S.top1 / nr, S.top5 / nr, S.rank / nr, el, it * (double)batch / el / 1000); fflush(stdout);
       runLoss = 0; runN = 0;
     }
   }

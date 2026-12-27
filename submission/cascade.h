@@ -117,12 +117,21 @@ inline int moveGain(const Pos& p, int m) {
   return me == 0 ? b - a : a - b;
 }
 
+// Number of `side`'s moves whose top piece lands on each cell.
+inline void landMap(const Pos& p, int side, u8* cnt) {
+  memset(cnt, 0, 64);
+  for (u64 x = p.own[side]; x; x &= x - 1) {
+    int c = __builtin_ctzll(x), h = T.height[p.b[c]] - 1;
+    for (int i = 0; i < T.nDirs[c]; i++) cnt[T.walk[c * 6 + T.moveList[c][i]][h]]++;
+  }
+}
+
 // ---------------------------------------------------------------- network
 constexpr int F_CELL = NC * 64, F_CAP = 64, F_PLY = 40, NF = F_CELL + F_CAP + F_PLY;
 #ifndef HID
 #define HID 128
 #endif
-constexpr int L1 = 16, L2 = 32, NB = 8;
+constexpr int L1 = 16, L2 = 32, NB = 8, PH = 32;
 inline int plyBucketF(int ply) { return ply >> 2; }
 inline int outBucket(int ply) { return std::min(NB - 1, ply * NB / 150); }
 inline int capIdx(int d) { return std::max(-31, std::min(31, d)) + 32; }
@@ -135,6 +144,9 @@ struct alignas(64) Net {
   float l1b[NB][L1];
   float l2[NB][2 * L1][L2]; float l2b[NB][L2];
   float l3[NB][L2]; float l3b[NB];
+  // policy head; logits are integers in units of 1/8128
+  i8 p1[HID * PH]; float p1b[PH]; i32 pad0;
+  i16 pu[NM * 5][PH]; i32 pb[NM * 5]; i32 ps[64]; i32 pd[2][2][64]; i32 pt[3][3][3][3];
 };
 extern Net* NET;                      // null: use the material evaluation
 bool loadNetMem(const u8* data, size_t len);
@@ -144,6 +156,7 @@ struct alignas(64) Acc { i16 v[2][HID]; };
 void accRefresh(const Pos& p, Acc& a);
 void accUpdate(const Pos& from, const Pos& to, const Delta& d, const Acc& a, Acc& b);
 int netEval(const Pos& p, const Acc& a);   // side to move's view
+void netPolicy(const Pos& p, const Acc& a, const u16* mv, int n, int* out);   // about 1000 * logit per move
 
 // ---------------------------------------------------------------- search
 constexpr int WIN = 20000, WINB = 15000, INF = 30000, MAXD = 100;
@@ -152,7 +165,7 @@ constexpr int WIN = 20000, WINB = 15000, INF = 30000, MAXD = 100;
   X(futDepth, 6) X(futBase, 60) X(futMul, 60) X(futGain, 25) X(lmpDepth, 5) X(lmpBase, 6) X(lmpMul, 5) \
   X(qsGain, 2) X(qsMax, 4) X(gainW, 3000) X(aspW, 25) X(killW, 8000) X(cont1, 1) X(cont2, 1) \
   X(iir, 1) X(corr, 1) X(histMax, 1500) X(histMul, 140) X(hpDepth, 0) X(hpMul, 2000) X(razor, 0) \
-  X(seDepth, 0) X(seMul, 12) X(seDbl, 0) X(ttCutHist, 0)
+  X(seDepth, 0) X(seMul, 12) X(seDbl, 0) X(polW, 0) X(polLmr, 0) X(polDepth, 1) X(qsTT, 0) X(qsDelta, 0) X(qsDeltaG, 40)
 struct Params {
 #define X(n, v) int n = v;
   PARAMS(X)
