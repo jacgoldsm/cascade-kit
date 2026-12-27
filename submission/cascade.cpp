@@ -60,9 +60,10 @@ Tables::Tables() {
 const Tables T;
 
 void Pos::recompute() {
-  own[0] = own[1] = 0; key = 0; pieces = 0;
+  own[0] = own[1] = 0; key = tkey = 0; pieces = 0;
   for (int c = 0; c < NC; c++) {
-    key ^= T.zob[c][b[c]]; pieces += T.height[b[c]];
+    key ^= T.zob[c][b[c]]; if (b[c] >= 8) tkey ^= T.zob[c][b[c]];
+    pieces += T.height[b[c]];
     if (b[c] > 1) own[T.topc[b[c]]] |= 1ull << c;
   }
   for (int c = NC; c < 64; c++) b[c] = 1;
@@ -253,7 +254,7 @@ void Search::initLmr() {
 }
 void Search::clear() {
   std::fill(ttv.begin(), ttv.end(), TTE{});
-  memset(hist, 0, sizeof hist); memset(cont, 0, sizeof cont);
+  memset(hist, 0, sizeof hist); memset(cont, 0, sizeof cont); memset(corr, 0, sizeof corr);
   memset(killers, 0, sizeof killers); gen = 0;
 }
 void Search::checkTime() {
@@ -290,7 +291,7 @@ int Search::qs(int ply, int alpha, int beta, int left) {
     }
   }
   if (!have) raw = eval(ply);
-  int best = raw, alpha0 = alpha;
+  int best = std::max(-WINB + 1, std::min(WINB - 1, raw + corr[p.stm][p.tkey & 16383] * P.corrW / 8192)), alpha0 = alpha;
   if (best >= beta || left <= 0 || ply >= MAXD) return best;
   alpha = std::max(alpha, best);
   u16 mv[NM]; int sc[NM]; int k = 0;
@@ -367,7 +368,9 @@ int Search::negamax(int ply, int alpha, int beta, int depth, bool cut) {
 
   int raw = hit ? hit->eval : eval(ply);
   int me = p.stm;
-  int ev = raw;
+  i16& ch = corr[me][p.tkey & 16383];
+  const int cv = raw + ch * P.corrW / 8192;     // corrected static evaluation
+  int ev = cv;
   if (hit && std::abs(ttScore) < WINB && (ttBound == 3 || (ttBound == 1 && ttScore > ev) || (ttBound == 2 && ttScore < ev))) ev = ttScore;
   evals[ply] = raw;
   bool improving = ply >= 2 ? raw > evals[ply - 2] : false;
@@ -411,7 +414,7 @@ int Search::negamax(int ply, int alpha, int beta, int depth, bool cut) {
     if (!root && best > -WINB) {
       int ld = std::max(0, depth - 1 - red / 1024);
       if (depth <= P.lmpDepth && i >= (P.lmpBase + P.lmpMul * depth * depth) / (improving ? 1 : 2) + 1) break;
-      if (!pv && ld <= P.futDepth && m != ttMove && raw + P.futBase + P.futMul * ld + P.futGain * gn[j] <= alpha) continue;
+      if (!pv && ld <= P.futDepth && m != ttMove && cv + P.futBase + P.futMul * ld + P.futGain * gn[j] <= alpha) continue;
     }
     int ext = 0;
     if (P.seDepth && !root && m == ttMove && ex < 0 && depth >= P.seDepth && ttDepth >= depth - 3 && (ttBound & 1) && std::abs(ttScore) < WINB && ply < 2 * rootDepth) {
@@ -465,6 +468,11 @@ int Search::negamax(int ply, int alpha, int beta, int depth, bool cut) {
     one(bestM, b);
     for (int i = 0; i < nt; i++) if (tried[i] != bestM) one(tried[i], -b);
     if (killers[ply][0] != bestM) { killers[ply][1] = killers[ply][0]; killers[ply][0] = bestM; }
+  }
+
+  if (P.corrW && std::abs(best) < WINB && (best > alpha0 ? best < beta || best > cv : best < cv)) {
+    int x = std::max(-256, std::min(256, best - cv)) * std::min(depth, 12) * 2;
+    ch += x - ch * std::abs(x) / 16384;
   }
 
   // store

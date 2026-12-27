@@ -43,7 +43,7 @@ extern const char* DIRN[6];
 struct Pos {
   u8 b[64];
   u64 own[2];
-  u64 key;
+  u64 key, tkey;                                            // tkey: only stacks of 3 or more
   i16 cap[2];
   u8 stm, ply, pieces, pad;
 
@@ -79,6 +79,8 @@ inline void makeMove(const Pos& p, Pos& o, int m, Delta& d) {
     if (a == b) return;
     d.cell[n] = t; d.from[n] = a; d.to[n] = b; n++;
     o.key ^= T.zob[t][a] ^ T.zob[t][b];
+    if (a >= 8) o.tkey ^= T.zob[t][a];
+    if (b >= 8) o.tkey ^= T.zob[t][b];
     u64 bit = 1ull << t;
     o.own[0] &= ~bit; o.own[1] &= ~bit;
     if (b > 1) o.own[T.topc[b]] |= bit;
@@ -153,7 +155,7 @@ constexpr int WIN = 20000, WINB = 15000, INF = 30000, MAXD = 100;
   X(futDepth, 6) X(futBase, 0) X(futMul, 70) X(futGain, 40) X(lmpDepth, 5) X(lmpBase, 4) X(lmpMul, 2) \
   X(qsGain, 2) X(qsMax, 6) X(gainW, 3200) X(aspW, 20) X(killW, 8000) X(cont1, 1) X(cont2, 1) \
   X(iir, 1) X(histMax, 1300) X(histMul, 155) X(razor, 0) \
-  X(seDepth, 0) X(seMul, 12) X(seDbl, 0) X(qsTT, 0) X(qsDelta, 40) X(qsDeltaG, 48)
+  X(corrW, 0) X(seDepth, 0) X(seMul, 12) X(seDbl, 0) X(qsTT, 0) X(qsDelta, 40) X(qsDeltaG, 48)
 struct Params {
 #define X(n, v) int n = v;
   PARAMS(X)
@@ -171,6 +173,7 @@ struct Search {
   int evals[MAXD + 8]; u16 killers[MAXD + 8][2]; int moveAt[MAXD + 8]; int excl[MAXD + 8];
   i16 hist[2][NM][5];
   i16 cont[2][NM][NM];
+  i16 corr[2][16384];
   int lmr[64][256];
   u64 nodes, nodeLimit, softNodes; bool timed, stop; std::chrono::steady_clock::time_point deadline;
   u16 bestMove; int bestScore, doneDepth, rootDepth; bool verbose = false;
