@@ -60,9 +60,11 @@ Tables::Tables() {
 const Tables T;
 
 void Pos::recompute() {
-  own[0] = own[1] = 0; key = tkey = 0; pieces = 0;
+  own[0] = own[1] = 0; key = tkey = tkey2 = tkey4 = 0; pieces = 0;
   for (int c = 0; c < NC; c++) {
     key ^= T.zob[c][b[c]]; if (b[c] >= 8) tkey ^= T.zob[c][b[c]];
+    if (b[c] >= 4) tkey2 ^= T.zob[c][b[c]];
+    if (b[c] >= 16) tkey4 ^= T.zob[c][b[c]];
     pieces += T.height[b[c]];
     if (b[c] > 1) own[T.topc[b[c]]] |= 1ull << c;
   }
@@ -278,6 +280,15 @@ void Search::play(int ply, int m) {
   nodes++;
 }
 
+// Learned correction of the static evaluation, from how far off it was in positions sharing a feature.
+inline int Search::correction(int ply, i16** slot) {
+  const Pos& p = pos[ply]; auto& t = corr[p.stm];
+  int m1 = ply >= 1 ? moveAt[ply - 1] : -1, m2 = ply >= 2 ? moveAt[ply - 2] : -1;
+  slot[0] = &t[0][p.tkey & 16383]; slot[1] = &t[1][p.tkey2 & 16383]; slot[2] = &t[2][p.tkey4 & 16383];
+  slot[3] = &t[3][(u32)((m1 + 1) * 367 + m2 + 1) * 2654435761u >> 18];
+  return (*slot[0] * P.corrW + *slot[1] * P.corrW2 + *slot[2] * P.corrW4 + *slot[3] * P.corrWm) / 8192;
+}
+
 int Search::qs(int ply, int alpha, int beta, int left) {
   const Pos& p = pos[ply];
   if (p.terminal() || decided(p)) return termScore(p);
@@ -291,7 +302,8 @@ int Search::qs(int ply, int alpha, int beta, int left) {
     }
   }
   if (!have) raw = eval(ply);
-  int best = std::max(-WINB + 1, std::min(WINB - 1, raw + corr[p.stm][p.tkey & 16383] * P.corrW / 8192)), alpha0 = alpha;
+  i16* cs[4];
+  int best = std::max(-WINB + 1, std::min(WINB - 1, raw + correction(ply, cs))), alpha0 = alpha;
   if (best >= beta || left <= 0 || ply >= MAXD) return best;
   alpha = std::max(alpha, best);
   u16 mv[NM]; int sc[NM]; int k = 0;
@@ -368,8 +380,7 @@ int Search::negamax(int ply, int alpha, int beta, int depth, bool cut) {
 
   int raw = hit ? hit->eval : eval(ply);
   int me = p.stm;
-  i16& ch = corr[me][p.tkey & 16383];
-  const int cv = raw + ch * P.corrW / 8192;     // corrected static evaluation
+  i16* cs[4]; const int cv = raw + correction(ply, cs);     // corrected static evaluation
   int ev = cv;
   if (hit && std::abs(ttScore) < WINB && (ttBound == 3 || (ttBound == 1 && ttScore > ev) || (ttBound == 2 && ttScore < ev))) ev = ttScore;
   evals[ply] = raw;
@@ -470,9 +481,9 @@ int Search::negamax(int ply, int alpha, int beta, int depth, bool cut) {
     if (killers[ply][0] != bestM) { killers[ply][1] = killers[ply][0]; killers[ply][0] = bestM; }
   }
 
-  if (P.corrW && std::abs(best) < WINB && (best > alpha0 ? best < beta || best > cv : best < cv)) {
+  if (std::abs(best) < WINB && (best > alpha0 ? best < beta || best > cv : best < cv)) {
     int x = std::max(-256, std::min(256, best - cv)) * std::min(depth, 12) * 2;
-    ch += x - ch * std::abs(x) / 16384;
+    for (i16* s : cs) *s += x - *s * std::abs(x) / 16384;
   }
 
   // store
