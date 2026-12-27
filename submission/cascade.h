@@ -126,8 +126,25 @@ inline void landMap(const Pos& p, int side, u8* cnt) {
   }
 }
 
+// cnt[s][c]: number of (move, piece) drops by side s that put s's colour on cell c.
+inline void coverMap(const Pos& p, u8 cnt[2][64]) {
+  memset(cnt, 0, 128);
+  for (int s = 0; s < 2; s++) for (u64 x = p.own[s]; x; x &= x - 1) {
+    int c = __builtin_ctzll(x), v = p.b[c], h = T.height[v];
+    for (int i = 0; i < T.nDirs[c]; i++) { const u8* w = T.walk[c * 6 + T.moveList[c][i]]; for (int k = 0; k < h; k++) cnt[s][w[k]] += ((v >> k) & 1) == s; }
+  }
+}
 // ---------------------------------------------------------------- network
-constexpr int F_CELL = NC * 64, F_CAP = 64, F_PLY = 40, NF = F_CELL + F_CAP + F_PLY;
+#ifndef THREAT
+#define THREAT 0
+#endif
+constexpr int THR_CLS = 7 * 16;   // cell class (empty, own/opp x height 1, 2-3, 4-5) x own cover 0-3 x opponent cover 0-3
+constexpr int F_CELL = NC * 64, F_CAP = 64, F_PLY = 40, F_THR = THREAT ? NC * THR_CLS : 0, NF = F_CELL + F_CAP + F_PLY + F_THR;
+inline int thrIdx(int persp, int c, int v, int cw, int cb) {   // cw, cb: white's and black's cover of the cell
+  int t = T.topc[v], k = t < 0 ? 0 : 1 + 3 * (t != persp) + T.height[v] / 2;
+  int a = std::min(3, persp ? cb : cw), b = std::min(3, persp ? cw : cb);
+  return F_CELL + F_CAP + F_PLY + c * THR_CLS + k * 16 + a * 4 + b;
+}
 #ifndef HID
 #define HID 128
 #endif
@@ -165,7 +182,7 @@ constexpr int WIN = 20000, WINB = 15000, INF = 30000, MAXD = 100;
   X(futDepth, 6) X(futBase, 60) X(futMul, 60) X(futGain, 25) X(lmpDepth, 5) X(lmpBase, 3) X(lmpMul, 3) \
   X(qsGain, 2) X(qsMax, 6) X(gainW, 3000) X(aspW, 25) X(killW, 8000) X(cont1, 1) X(cont2, 1) \
   X(iir, 1) X(corr, 1) X(histMax, 1500) X(histMul, 140) X(hpDepth, 0) X(hpMul, 2000) X(razor, 0) \
-  X(seDepth, 0) X(seMul, 12) X(seDbl, 0) X(polW, 16) X(polLmr, 0) X(polDepth, 1) X(qsTT, 0) X(qsDelta, 0) X(qsDeltaG, 40)
+  X(seDepth, 0) X(seMul, 12) X(seDbl, 0) X(polW, 0) X(polLmr, 0) X(polDepth, 1) X(qsTT, 0) X(qsDelta, 0) X(qsDeltaG, 40)
 struct Params {
 #define X(n, v) int n = v;
   PARAMS(X)

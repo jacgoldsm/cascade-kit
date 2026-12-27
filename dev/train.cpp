@@ -12,28 +12,32 @@ struct FNet {
   float l3[NB][L2], l3b[NB];
   float p1[PH][HID], p1b[PH], pu[NM * 5][PH], pb[NM * 5], ps[64], pd[2][2][64], pt[3][3][3][3];
 };
-static u16 symMove[12][NM]; static float PW = 0.1f;
+static u16 symMove[12][NM]; static float PW = 0.f;
 struct Stat { double pl = 0, top1 = 0, top5 = 0, rank = 0; };
 constexpr size_t NW = sizeof(FNet) / 4;
 static int THREADS = 4;
 template <class F> void par(F f) { std::vector<std::thread> t; for (int i = 1; i < THREADS; i++) t.emplace_back(f, i); f(0); for (auto& x : t) x.join(); }
 static inline float clip01(float x) { return x < 0 ? 0 : x > 1 ? 1 : x; }
 
-static void feats(const Rec& r, int s, int f[2][NC + 2]) {
+constexpr int NA = NC + 2 + (THREAT ? NC : 0);
+static void feats(const Rec& r, int s, int f[2][NA]) {
+  u8 cv[2][64];
+  if (THREAT) { Pos p; memcpy(p.b, r.b, NC); p.own[0] = p.own[1] = 0; for (int c = 0; c < NC; c++) if (r.b[c] > 1) p.own[T.topc[r.b[c]]] |= 1ull << c; coverMap(p, cv); }
   for (int p = 0; p < 2; p++) {
     int per = r.stm ^ p;
     for (int c = 0; c < NC; c++) f[p][c] = T.sym[s][c] * 64 + (per ? T.flip[r.b[c]] : r.b[c]);
     f[p][NC] = F_CELL + capIdx(per ? -r.cap : r.cap); f[p][NC + 1] = F_CELL + F_CAP + plyBucketF(r.ply);
+    if (THREAT) for (int c = 0; c < NC; c++) f[p][NC + 2 + c] = thrIdx(per, T.sym[s][c], r.b[c], cv[0][c], cv[1][c]);
   }
 }
 // returns loss; accumulates gradients into g when non-null
 static float step(const FNet& n, const Rec& r, int s, float target, FNet* g, float* outp = nullptr, Stat* st = nullptr) {
-  int f[2][NC + 2]; feats(r, s, f);
+  int f[2][NA]; feats(r, s, f);
   int bk = outBucket(r.ply);
   alignas(64) float a[2][HID], x[HID], z1[L1], h1[H1], z2[L2];
   for (int p = 0; p < 2; p++) {
     float* __restrict v = a[p]; memcpy(v, n.ftb, sizeof n.ftb);
-    for (int k = 0; k < NC + 2; k++) { const float* __restrict w = n.ft[f[p][k]]; for (int i = 0; i < HID; i++) v[i] += w[i]; }
+    for (int k = 0; k < NA; k++) { const float* __restrict w = n.ft[f[p][k]]; for (int i = 0; i < HID; i++) v[i] += w[i]; }
     for (int i = 0; i < H2; i++) x[p * H2 + i] = clip01(v[i]) * clip01(v[i + H2]);
   }
   for (int k = 0; k < L1; k++) { float t = n.l1b[bk][k]; const float* w = n.l1[bk][k]; for (int i = 0; i < HID; i++) t += w[i] * x[i]; z1[k] = t; }
@@ -89,7 +93,7 @@ static float step(const FNet& n, const Rec& r, int s, float target, FNet* g, flo
       da[i] = l > 0 && l < 1 ? e[i] * clip01(rr) : 0.f; da[i + H2] = rr > 0 && rr < 1 ? e[i] * clip01(l) : 0.f;
     }
     for (int i = 0; i < HID; i++) g->ftb[i] += da[i];
-    for (int k = 0; k < NC + 2; k++) { float* __restrict w = g->ft[f[p][k]]; for (int i = 0; i < HID; i++) w[i] += da[i]; }
+    for (int k = 0; k < NA; k++) { float* __restrict w = g->ft[f[p][k]]; for (int i = 0; i < HID; i++) w[i] += da[i]; }
   }
   return loss;
 }
