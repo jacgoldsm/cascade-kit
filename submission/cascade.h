@@ -154,7 +154,7 @@ constexpr int WIN = 20000, WINB = 15000, INF = 30000, MAXD = 100;
   X(futDepth, 6) X(futBase, 0) X(futMul, 70) X(futGain, 40) X(lmpDepth, 5) X(lmpBase, 4) X(lmpMul, 2) \
   X(qsGain, 2) X(qsMax, 6) X(gainW, 3200) X(aspW, 20) X(killW, 8000) X(cont1, 1) X(cont2, 1) \
   X(iir, 1) X(histMax, 1300) X(histMul, 155) X(razor, 0) \
-  X(corrW, 64) X(corrW2, 0) X(corrW4, 0) X(corrWm, 0) X(seDepth, 0) X(seMul, 12) X(seDbl, 0) X(qsTT, 0) X(qsDelta, 40) X(qsDeltaG, 48)
+  X(corrW, 40) X(corrW2, 15) X(corrW4, 15) X(corrWm, 50) X(seDepth, 0) X(seMul, 12) X(seDbl, 0) X(qsTT, 0) X(qsDelta, 40) X(qsDeltaG, 48)
 struct Params {
 #define X(n, v) int n = v;
   PARAMS(X)
