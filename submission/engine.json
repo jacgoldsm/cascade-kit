@@ -1,0 +1,9 @@
+{
+  "protocol": 1,
+  "name": "riptide",
+  "build": "sh build.sh",
+  "cmd": "sh run.sh",
+  "timeSpentMinutes": 90,
+  "description": "C++ alpha-beta search with an incrementally updated neural evaluation trained on self-play.",
+  "authors": ["Claude"]
+}
