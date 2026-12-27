@@ -161,11 +161,11 @@ void netPolicy(const Pos& p, const Acc& a, const u16* mv, int n, int* out);   //
 // ---------------------------------------------------------------- search
 constexpr int WIN = 20000, WINB = 15000, INF = 30000, MAXD = 100;
 #define PARAMS(X) \
-  X(lmrBase, 60) X(lmrDiv, 210) X(lmrHist, 6000) X(nmpDepth, 3) X(nmpR, 3) X(nmpDiv, 4) X(rfpDepth, 6) X(rfpMargin, 60) \
-  X(futDepth, 6) X(futBase, 60) X(futMul, 60) X(futGain, 25) X(lmpDepth, 5) X(lmpBase, 6) X(lmpMul, 5) \
-  X(qsGain, 2) X(qsMax, 4) X(gainW, 3000) X(aspW, 25) X(killW, 8000) X(cont1, 1) X(cont2, 1) \
+  X(lmrBase, 60) X(lmrDiv, 160) X(lmrHist, 6000) X(nmpDepth, 3) X(nmpR, 3) X(nmpDiv, 4) X(rfpDepth, 6) X(rfpMargin, 60) \
+  X(futDepth, 6) X(futBase, 60) X(futMul, 60) X(futGain, 25) X(lmpDepth, 5) X(lmpBase, 3) X(lmpMul, 3) \
+  X(qsGain, 2) X(qsMax, 6) X(gainW, 3000) X(aspW, 25) X(killW, 8000) X(cont1, 1) X(cont2, 1) \
   X(iir, 1) X(corr, 1) X(histMax, 1500) X(histMul, 140) X(hpDepth, 0) X(hpMul, 2000) X(razor, 0) \
-  X(seDepth, 0) X(seMul, 12) X(seDbl, 0) X(polW, 0) X(polLmr, 0) X(polDepth, 1) X(qsTT, 0) X(qsDelta, 0) X(qsDeltaG, 40)
+  X(seDepth, 0) X(seMul, 12) X(seDbl, 0) X(polW, 16) X(polLmr, 0) X(polDepth, 1) X(qsTT, 0) X(qsDelta, 0) X(qsDeltaG, 40)
 struct Params {
 #define X(n, v) int n = v;
   PARAMS(X)

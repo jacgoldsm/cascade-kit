@@ -353,6 +353,25 @@ int Search::qs(int ply, int alpha, int beta, int left) {
   return best;
 }
 
+// Index of the largest of s[0..n); s must have room for 8 values past the end.
+static inline int argmax(int* s, int n) {
+#if defined(__AVX2__)
+  int e = (n + 7) & ~7;
+  for (int i = n; i < e; i++) s[i] = INT32_MIN;
+  __m256i m = _mm256_loadu_si256((const __m256i*)s);
+  for (int i = 8; i < e; i += 8) m = _mm256_max_epi32(m, _mm256_loadu_si256((const __m256i*)(s + i)));
+  __m128i y = _mm_max_epi32(_mm256_castsi256_si128(m), _mm256_extracti128_si256(m, 1));
+  y = _mm_max_epi32(y, _mm_shuffle_epi32(y, 0x4E)); y = _mm_max_epi32(y, _mm_shuffle_epi32(y, 0xB1));
+  __m256i t = _mm256_broadcastd_epi32(y);
+  for (int i = 0;; i += 8) {
+    int k = _mm256_movemask_ps(_mm256_castsi256_ps(_mm256_cmpeq_epi32(t, _mm256_loadu_si256((const __m256i*)(s + i)))));
+    if (k) return i + __builtin_ctz(k);
+  }
+#else
+  int j = 0; for (int i = 1; i < n; i++) if (s[i] > s[j]) j = i;
+  return j;
+#endif
+}
 static inline void upd(i16& h, int b) { h += b - h * std::abs(b) / 16384; }
 
 int Search::negamax(int ply, int alpha, int beta, int depth, bool cut) {
@@ -395,7 +414,7 @@ int Search::negamax(int ply, int alpha, int beta, int depth, bool cut) {
     }
   }
 
-  u16 mv[NM]; int sc[NM]; i8 gn[NM];
+  u16 mv[NM]; int sc[NM + 8]; i8 gn[NM];
   int n = genMoves(p, mv);
   int m1 = ply >= 1 ? moveAt[ply - 1] : -1, m2 = ply >= 2 ? moveAt[ply - 2] : -1;
   const i16* c1 = m1 >= 0 && P.cont1 ? cont[0][m1] : nullptr; const i16* c2 = m2 >= 0 && P.cont2 ? cont[1][m2] : nullptr;
@@ -417,16 +436,15 @@ int Search::negamax(int ply, int alpha, int beta, int depth, bool cut) {
   int best = -INF, bestM = -1, alpha0 = alpha;
   u16 tried[NM]; int nt = 0;
   for (int i = 0; i < n; i++) {
-    int j = i; for (int t = i + 1; t < n; t++) if (sc[t] > sc[j]) j = t;
-    std::swap(sc[i], sc[j]); std::swap(mv[i], mv[j]); std::swap(gn[i], gn[j]); std::swap(pol[i], pol[j]);
-    int m = mv[i];
+    int j = argmax(sc, n);
+    int m = mv[j], hs = sc[j] - gn[j] * P.gainW - pol[j] * P.polW / 16;
+    sc[j] = INT32_MIN;
     if (m == ex) continue;
-    int hs = sc[i] - gn[i] * P.gainW - pol[i] * P.polW / 16;
     int red = lmr[std::min(depth, 63)][std::min(i + 1, 255)];
     if (!root && best > -WINB) {
       int ld = std::max(0, depth - 1 - red / 1024);
       if (depth <= P.lmpDepth && i >= (P.lmpBase + P.lmpMul * depth * depth) / (improving ? 1 : 2) + 1) break;
-      if (!pv && ld <= P.futDepth && m != ttMove && raw + P.futBase + P.futMul * ld + P.futGain * gn[i] <= alpha) continue;
+      if (!pv && ld <= P.futDepth && m != ttMove && raw + P.futBase + P.futMul * ld + P.futGain * gn[j] <= alpha) continue;
       if (depth <= P.hpDepth && hs < -P.hpMul * depth) continue;
     }
     int ext = 0;
@@ -451,7 +469,7 @@ int Search::negamax(int ply, int alpha, int beta, int depth, bool cut) {
         if (pv) r -= 1024;
         if (cut) r += 1024;
         if (!improving) r += 512;
-        r -= hs * 1024 / P.lmrHist + pol[i] * P.polLmr / 100;
+        r -= hs * 1024 / P.lmrHist + pol[j] * P.polLmr / 100;
         r = std::max(0, std::min(r / 1024, depth - 1));
       }
       v = -negamax(ply + 1, -alpha - 1, -alpha, depth - 1 - r, true);
