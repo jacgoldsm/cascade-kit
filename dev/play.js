@@ -15,7 +15,15 @@ if (cmd !== 'serve') {
   const gains = (s) => { const a = g.margin(s), sg = g.sideToMove(s) ? -1 : 1; return g.legalMoves(s).map((m) => [g.moveToString(m), sg * (g.margin(g.play(s, m)) - a)]); };
   // One-ply arithmetic only: legal moves grouped by their immediate change in the mover's margin.
   const list = (s, min) => { const by = {}; for (const [m, d] of gains(s)) if (d >= min) (by[d] ||= []).push(m); return Object.keys(by).map(Number).sort((a, b) => b - a).map((d) => `  ${d > 0 ? '+' : ''}${d}: ${by[d].join(' ')}`).join('\n'); };
-  const view = (s) => { const [w, b] = g.scores(s); return g.render(s) + `\nmargin for me: ${(me ? -1 : 1) * g.margin(s)}` + (g.isTerminal(s) ? `\nGAME OVER: ${g.winner(s) === me ? 'I WIN' : 'ENGINE WINS'} ${w}-${b}` : `\n${g.sideToMove(s) === me ? 'my' : 'engine'} moves by immediate gain:\n` + list(s, g.sideToMove(s) === me ? 1 : 2)); };
+  // Board, score, and for each side the moves that would gain 2 or more at once (one-ply arithmetic, no search).
+  const view = (s) => {
+    const [w, b] = g.scores(s), board = g.render(s).split('\n').slice(0, -1).join('\n'), m = (me ? -1 : 1) * g.margin(s);
+    let o = `${board}\nply ${g.ply(s)}  me ${me ? b : w} (${s[me ? g.CAPB : g.CAPW]} cap)  engine ${me ? w : b} (${s[me ? g.CAPW : g.CAPB]} cap)  margin ${m}`;
+    if (g.isTerminal(s)) return o + `\nGAME OVER: ${g.winner(s) === me ? 'I WIN' : 'ENGINE WINS'}`;
+    const t = Int32Array.from(s); t[g.SIDE] ^= 1;
+    const [mine, his] = g.sideToMove(s) === me ? [s, t] : [t, s];
+    return o + `\n${g.sideToMove(s) === me ? 'I am' : 'engine is'} to move\nmy gains:\n${list(mine, 2)}\nengine threats:\n${list(his, 2)}`;
+  };
   const engineMove = async () => {
     let out = '';
     while (!g.isTerminal(st) && g.sideToMove(st) !== me) {
