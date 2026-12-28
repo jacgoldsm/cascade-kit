@@ -1,6 +1,6 @@
 #!/bin/sh
 # build.sh [HID] [OUTDIR]: builds the engine and dev tools (in parallel) into OUTDIR (default /tmp)
-cd "$(dirname "$0")/.."; H=${1:-128}; O=${2:-/tmp}; mkdir -p $O; F="-O3 -std=c++17 -mavx2 -mbmi2 -mpopcnt -mfma -DHID=$H"; C=submission/cascade.cpp
+cd "$(dirname "$0")/.."; H=${1:-256}; O=${2:-/tmp}; mkdir -p $O; F="-O3 -std=c++17 -mavx2 -mbmi2 -mpopcnt -mfma -DHID=$H"; C=submission/cascade.cpp
 g++ $F -o $O/eng$H submission/main.cpp $C & a=$!
 g++ $F -o $O/cascade-ref dev/ref.cpp $C & b=$!
 g++ $F -march=native -pthread -o $O/datagen$H dev/datagen.cpp $C & c=$!

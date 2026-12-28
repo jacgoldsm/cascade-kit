@@ -122,7 +122,7 @@ inline int moveGain(const Pos& p, int m) {
 // ---------------------------------------------------------------- network
 constexpr int F_CELL = NC * 64, F_CAP = 64, F_PLY = 40, NF = F_CELL + F_CAP + F_PLY;
 #ifndef HID
-#define HID 128
+#define HID 256
 #endif
 constexpr int L1 = 16, L2 = 32, NB = 8;
 inline int plyBucketF(int ply) { return ply >> 2; }
